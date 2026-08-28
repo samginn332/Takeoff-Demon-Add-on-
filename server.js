@@ -20,6 +20,8 @@ const {
 
 const SUPPORTED_QUANTITY_TYPES = ["square_footage", "linear_footage"];
 const { buildCorrectionsReport } = require("./lib/report");
+const { createTraceSession } = require("./lib/trace");
+const { loadKnowledge, buildTrajectories, buildSystemPrompt } = require("./lib/icl");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -38,6 +40,40 @@ fs.mkdirSync(CONTRACTS_DIR, { recursive: true });
 const anthropic = process.env.ANTHROPIC_API_KEY
   ? new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
   : null;
+
+// --- AI call tracing ---
+// One trace session per server boot, on the persistent disk (respects the
+// UPLOAD_DIR override so tests write traces into their tmp dir, not the repo).
+// Tracing is best-effort by contract: a failed trace write logs a warning and
+// the request proceeds — observability must never break the pipeline it observes.
+let aiTrace;
+try {
+  aiTrace = createTraceSession({
+    dir: path.join(UPLOAD_DIR, "data", "traces"),
+    sessionId: `server-${Date.now()}`,
+    phase: "ai-calls",
+  });
+} catch (err) {
+  // A full disk or bad permissions on first boot must degrade to "untraced",
+  // never to a crash loop that takes /health down with it.
+  console.warn(`Trace session unavailable (${err.message}); AI calls will not be traced.`);
+  aiTrace = { record: () => null };
+}
+const MAX_TRACED_TEXT = 16 * 1024;
+
+function safeTrace(type, payload) {
+  try {
+    return aiTrace.record(type, payload);
+  } catch (err) {
+    console.warn(`Trace write failed (${type}): ${err.message}`);
+    return null;
+  }
+}
+
+function capText(text) {
+  const s = String(text || "");
+  return s.length > MAX_TRACED_TEXT ? s.slice(0, MAX_TRACED_TEXT) + "…[capped]" : s;
+}
 
 // Claude reads these directly; DXF gets rendered to PNG first. DWG/TIFF need manual review.
 const ANALYZABLE_IMAGE_TYPES = new Set([
@@ -274,6 +310,11 @@ async function prepareFile(file) {
 
 async function analyzeBatch(files) {
   if (!anthropic) {
+    safeTrace("ai_skipped", {
+      site: "analyzeBatch",
+      reason: "missing ANTHROPIC_API_KEY",
+      fileNames: files.map((f) => f.originalname),
+    });
     return { status: "skipped", reason: "AI analysis not configured (missing ANTHROPIC_API_KEY)." };
   }
 
@@ -301,6 +342,11 @@ async function analyzeBatch(files) {
   }
 
   if (included.length === 0) {
+    safeTrace("ai_skipped", {
+      site: "analyzeBatch",
+      reason: "no analyzable files",
+      skippedFiles,
+    });
     return { status: "skipped", reason: "No analyzable files in this upload.", skippedFiles };
   }
 
@@ -317,19 +363,58 @@ async function analyzeBatch(files) {
   }
   content.push({ type: "text", text: promptText });
 
+  // Dynamic ICL: domain knowledge relevant to reading plan sets, plus real
+  // human corrections of past takeoffs as few-shot feedback trajectories.
+  const system = buildSystemPrompt({
+    core: "You are a construction estimator's assistant for AMS Construction.",
+    knowledge: loadKnowledge({ include: ["blueprint-reading", "easily-missed", "trade-scopes"] }),
+    trajectories: buildTrajectories({
+      takeoffs: takeoffsStore.readAll(),
+      corrections: correctionsStore.readAll(),
+    }),
+  });
+
+  const model = "claude-sonnet-5";
+  safeTrace("ai_request", {
+    site: "analyzeBatch",
+    model,
+    fileNames: included.map((p) => p.file.originalname),
+    skippedFiles,
+    icl: system.meta,
+  });
+  const startedAt = Date.now();
   try {
     const message = await anthropic.messages.create({
-      model: "claude-sonnet-5",
+      model,
       max_tokens: 1536,
+      // Cacheable: knowledge (stable, mtime-cached) precedes trajectories
+      // (change only when corrections accrue), so back-to-back uploads
+      // within the cache TTL reuse the processed prefix at ~0.1x input cost.
+      system: [{ type: "text", text: system.prompt, cache_control: { type: "ephemeral" } }],
       messages: [{ role: "user", content }],
     });
     const text = message.content
       .filter((block) => block.type === "text")
       .map((block) => block.text)
       .join("\n");
+    safeTrace("ai_response", {
+      site: "analyzeBatch",
+      model,
+      durationMs: Date.now() - startedAt,
+      usage: message.usage || null,
+      stopReason: message.stop_reason || null,
+      text: capText(text),
+    });
     return { status: "ok", text, skippedFiles };
   } catch (err) {
-    return { status: "error", reason: cleanApiErrorMessage(err, "AI analysis failed."), skippedFiles };
+    const reason = cleanApiErrorMessage(err, "AI analysis failed.");
+    safeTrace("ai_error", {
+      site: "analyzeBatch",
+      model,
+      durationMs: Date.now() - startedAt,
+      reason,
+    });
+    return { status: "error", reason, skippedFiles };
   }
 }
 
@@ -442,6 +527,16 @@ app.post("/upload", (req, res) => {
   });
 });
 
+// Free-text fields (notes, names) are stored forever and — for corrections —
+// injected into future AI system prompts, so they get a hard length cap here.
+function validateFreeText(value, fieldName, maxChars) {
+  if (value === undefined || value === null) return { value: null };
+  if (typeof value !== "string" || value.length > maxChars) {
+    return { error: `${fieldName} must be a string of at most ${maxChars} characters.` };
+  }
+  return { value: value || null };
+}
+
 function decodeDataUrlPng(dataUrl) {
   const match = /^data:image\/png;base64,(.+)$/.exec(String(dataUrl || ""));
   if (!match) return null;
@@ -508,6 +603,8 @@ app.post("/api/takeoffs", (req, res) => {
   if (!markupBuffer) {
     return res.status(400).json({ error: "markupImage must be a PNG data URL (visual proof is required)." });
   }
+  const noteField = validateFreeText(note, "note", 1000);
+  if (noteField.error) return res.status(400).json({ error: noteField.error });
 
   const measured = isArea ? computeSquareFootage(polygon, scale) : computeLinearFootage(polygon, scale);
   const value = isArea ? measured.areaSqFt : measured.lengthFt;
@@ -546,7 +643,7 @@ app.post("/api/takeoffs", (req, res) => {
     confidence: confidence.level,
     confidenceReasons: confidence.reasons,
     markupFileName,
-    note: note || null,
+    note: noteField.value,
   });
 
   res.status(201).json(record);
@@ -566,18 +663,22 @@ app.post("/api/takeoffs/:id/corrections", (req, res) => {
   const takeoff = takeoffsStore.getById(req.params.id);
   if (!takeoff) return res.status(404).json({ error: "Takeoff not found." });
 
-  const { correctedValue, note, who } = req.body || {};
+  const { correctedValue } = req.body || {};
   if (typeof correctedValue !== "number" || !Number.isFinite(correctedValue)) {
     return res.status(400).json({ error: "correctedValue must be a number." });
   }
+  const note = validateFreeText((req.body || {}).note, "note", 1000);
+  if (note.error) return res.status(400).json({ error: note.error });
+  const who = validateFreeText((req.body || {}).who, "who", 120);
+  if (who.error) return res.status(400).json({ error: who.error });
 
   const record = correctionsStore.append({
     takeoffId: takeoff.id,
     quantityType: takeoff.quantityType,
     originalValue: takeoff.value,
     correctedValue,
-    note: note || null,
-    who: who || null,
+    note: note.value,
+    who: who.value,
   });
 
   res.status(201).json(record);
@@ -591,16 +692,20 @@ app.post("/api/takeoffs/:id/review", (req, res) => {
   const takeoff = takeoffsStore.getById(req.params.id);
   if (!takeoff) return res.status(404).json({ error: "Takeoff not found." });
 
-  const { action, who, note } = req.body || {};
+  const { action } = req.body || {};
   if (action !== "approved") {
     return res.status(400).json({ error: "action must be 'approved'. To override a value, POST a correction instead." });
   }
+  const note = validateFreeText((req.body || {}).note, "note", 1000);
+  if (note.error) return res.status(400).json({ error: note.error });
+  const who = validateFreeText((req.body || {}).who, "who", 120);
+  if (who.error) return res.status(400).json({ error: who.error });
 
   const record = reviewsStore.append({
     takeoffId: takeoff.id,
     action,
-    who: who || null,
-    note: note || null,
+    who: who.value,
+    note: note.value,
   });
 
   res.status(201).json(record);
@@ -642,6 +747,7 @@ app.get("/files/:batchId/:storedName", (req, res) => {
 
 app.post("/contracts/chat", async (req, res) => {
   if (!anthropic) {
+    safeTrace("ai_skipped", { site: "contracts_chat", reason: "missing ANTHROPIC_API_KEY" });
     return res.status(503).json({ error: "Contract drafting requires ANTHROPIC_API_KEY." });
   }
   const incoming = Array.isArray(req.body.messages) ? req.body.messages : [];
@@ -653,13 +759,47 @@ app.post("/contracts/chat", async (req, res) => {
     content: [{ type: "text", text: String(m.text || "") }],
   }));
 
+  // Dynamic ICL: scope/pricing references help the agent sanity-check scope
+  // language and amounts while collecting subcontract fields. The price list
+  // is only injected when the deployment is authenticated — system-prompt
+  // content is trivially extractable through a chat endpoint, so an open
+  // deployment must not hand company pricing to any visitor.
+  const system = buildSystemPrompt({
+    core: SUBCONTRACT_AGENT_PROMPT,
+    knowledge: loadKnowledge({
+      include: AUTH_USERNAME && AUTH_PASSWORD ? ["trade-scopes", "price-list"] : ["trade-scopes"],
+    }),
+  });
+
+  const model = "claude-sonnet-5";
+  safeTrace("ai_request", {
+    site: "contracts_chat",
+    model,
+    messageCount: messages.length,
+    lastUserChars: String(incoming[incoming.length - 1].text || "").length,
+    icl: system.meta,
+  });
+  const startedAt = Date.now();
   try {
     const response = await anthropic.messages.create({
-      model: "claude-sonnet-5",
+      model,
       max_tokens: 1536,
-      system: SUBCONTRACT_AGENT_PROMPT,
+      // A contract chat is 10-30 turns re-sending this byte-identical prefix;
+      // caching cuts repeat-turn prefix cost ~90% and time-to-first-token.
+      system: [{ type: "text", text: system.prompt, cache_control: { type: "ephemeral" } }],
       tools: [FINALIZE_SUBCONTRACT_TOOL],
       messages,
+    });
+    safeTrace("ai_response", {
+      site: "contracts_chat",
+      model,
+      durationMs: Date.now() - startedAt,
+      usage: response.usage || null,
+      stopReason: response.stop_reason || null,
+      toolUse: response.content.some((b) => b.type === "tool_use"),
+      text: capText(
+        response.content.filter((b) => b.type === "text").map((b) => b.text).join("\n")
+      ),
     });
 
     const toolUse = response.content.find(
@@ -695,7 +835,14 @@ app.post("/contracts/chat", async (req, res) => {
       .join("\n");
     res.json({ done: false, reply: text });
   } catch (err) {
-    res.status(502).json({ error: cleanApiErrorMessage(err, "AI request failed.") });
+    const reason = cleanApiErrorMessage(err, "AI request failed.");
+    safeTrace("ai_error", {
+      site: "contracts_chat",
+      model: "claude-sonnet-5",
+      durationMs: Date.now() - startedAt,
+      reason,
+    });
+    res.status(502).json({ error: reason });
   }
 });
 

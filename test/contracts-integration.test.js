@@ -72,9 +72,11 @@ test("mid-conversation: server relays Claude's text reply and doesn't generate a
   assert.equal(res.body.done, false);
   assert.equal(res.body.reply, "What's the subcontractor's company name and address?");
 
-  // Verify the request we actually sent Claude carries the real AMS prompt and tool.
-  assert.match(lastCallArgs.system, /AMS Construction/);
-  assert.match(lastCallArgs.system, /finalize_subcontract/);
+  // Verify the request we actually sent Claude carries the real AMS prompt and
+  // tool. system is a cache-control block array; its text is the assembled prompt.
+  assert.equal(lastCallArgs.system[0].cache_control.type, "ephemeral");
+  assert.match(lastCallArgs.system[0].text, /AMS Construction/);
+  assert.match(lastCallArgs.system[0].text, /finalize_subcontract/);
   assert.equal(lastCallArgs.tools[0].name, "finalize_subcontract");
   assert.equal(lastCallArgs.messages[0].role, "user");
   assert.equal(lastCallArgs.messages[0].content[0].text, "I need a plumbing subcontract for project 2");

@@ -152,6 +152,25 @@ test("win32 shell fallback preserves args with spaces and metacharacters through
   }
 });
 
+test("createTraceSession prunes trace files beyond the retention cap, newest kept", () => {
+  const dir = tmpTraceDir();
+  // MAX_TRACE_FILES defaults to 30; create 32 with distinct mtimes.
+  for (let i = 0; i < 32; i++) {
+    const f = path.join(dir, `old-${String(i).padStart(2, "0")}.jsonl`);
+    fs.writeFileSync(f, "{}\n");
+    fs.utimesSync(f, new Date(), new Date(Date.now() - (32 - i) * 60000));
+  }
+  const session = createTraceSession({ dir, sessionId: "fresh" });
+  session.record("thought", { text: "hello" });
+
+  const remaining = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl")).sort();
+  assert.ok(remaining.includes("fresh.jsonl"));
+  // The two oldest (old-00, old-01) must be gone; newest survivors remain.
+  assert.ok(!remaining.includes("old-00.jsonl"));
+  assert.ok(!remaining.includes("old-01.jsonl"));
+  assert.ok(remaining.includes("old-31.jsonl"));
+});
+
 test("secret env values are redacted from captured output", () => {
   const dir = tmpTraceDir();
   const original = process.env.ANTHROPIC_API_KEY;
