@@ -18,9 +18,18 @@ delete process.env.AUTH_PASSWORD;
 // it here also intercepts the client server.js builds internally.
 const messagesProto = Object.getPrototypeOf(new Anthropic({ apiKey: "probe" }).messages);
 let callCount = 0;
+// The mocked summary must satisfy lib/critic.js's structural contract (four
+// numbered sections, caveats, min length) or the reflexion loop re-calls the
+// model and the exact-call-count assertions below stop meaning anything.
+const VALID_SUMMARY = [
+  "1. What this set shows: a synthetic test sheet set (sheet.pdf) exercising the analysis pipeline end to end.",
+  "2. Key materials and quantities: no measurable quantities are visible on these blank test pages.",
+  "3. Notable scope items or trades: none identifiable from blank test sheets.",
+  "4. Assumptions and caveats: pages are blank test fixtures; every statement above requires field verification.",
+].join("\n");
 messagesProto.create = async () => {
   callCount += 1;
-  return { content: [{ type: "text", text: "Takeoff summary." }] };
+  return { content: [{ type: "text", text: VALID_SUMMARY }] };
 };
 
 const request = require("supertest");
