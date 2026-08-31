@@ -93,6 +93,22 @@ test("reusing a sessionId resumes seq from the existing file instead of restarti
   assert.deepStrictEqual(events.map((e) => e.seq), [0, 1, 2]);
 });
 
+test("resuming a session after a torn final line preserves the first new event", () => {
+  const dir = tmpTraceDir();
+  const first = createTraceSession({ dir, sessionId: "torn" });
+  first.record("thought", { text: "complete" });
+  // Crash mid-append: partial line, no trailing newline.
+  fs.appendFileSync(first.filePath, '{"ts":"2026-01-01T00:00:00Z","seq":1,"ty');
+
+  const second = createTraceSession({ dir, sessionId: "torn" });
+  const evt = second.record("thought", { text: "survivor" });
+
+  const events = readTrace(second.filePath);
+  assert.strictEqual(events.length, 2, "the new event must not concatenate onto the torn line");
+  assert.deepStrictEqual(events.map((e) => e.payload.text), ["complete", "survivor"]);
+  assert.strictEqual(evt.seq, 1);
+});
+
 test("sessionId with NTFS-invalid or path characters is sanitized into the filename", () => {
   const dir = tmpTraceDir();
   const session = createTraceSession({ dir, sessionId: "2026-08-28T10:00:00Z" });
@@ -182,6 +198,33 @@ test("secret env values are redacted from captured output", () => {
     );
     assert.match(event.payload.stdout, /\[redacted:ANTHROPIC_API_KEY\]/);
     assert.ok(!event.payload.stdout.includes("sk-test-secret-value-123456"));
+  } finally {
+    if (original === undefined) delete process.env.ANTHROPIC_API_KEY;
+    else process.env.ANTHROPIC_API_KEY = original;
+  }
+});
+
+test("a secret straddling the truncation boundary leaves no fragment in the trace", () => {
+  const dir = tmpTraceDir();
+  const original = process.env.ANTHROPIC_API_KEY;
+  const secret = "sk-test-straddle-secret-abcdef0123456789";
+  process.env.ANTHROPIC_API_KEY = secret;
+  try {
+    // Pad after the secret so the 200KB tail cut lands mid-secret: redaction
+    // must run on the full stream first, or the surviving suffix leaks.
+    const padAfter = 200 * 1024 - Math.floor(secret.length / 2);
+    const { event } = runWithFeedback(
+      [
+        process.execPath,
+        "-e",
+        `process.stdout.write("x".repeat(1000) + process.env.ANTHROPIC_API_KEY + "y".repeat(${padAfter}))`,
+      ],
+      { label: "straddle-case", traceDir: dir }
+    );
+    assert.ok(
+      !event.payload.stdout.includes(secret.slice(-8)),
+      "no suffix of the secret may survive truncation"
+    );
   } finally {
     if (original === undefined) delete process.env.ANTHROPIC_API_KEY;
     else process.env.ANTHROPIC_API_KEY = original;

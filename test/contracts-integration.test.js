@@ -163,3 +163,24 @@ test("a structured Anthropic API error surfaces its human-readable message, not 
   assert.equal(res.status, 502);
   assert.equal(res.body.error, "Could not process PDF");
 });
+
+test("a docx-generation failure after a successful tool call returns 500 with the collected fields, not 502", async () => {
+  // scopeItems as a non-array makes generateSubcontractDocx throw AFTER the
+  // AI call succeeded — a local failure that must not wear upstream semantics
+  // or discard the fields the model collected.
+  const brokenFields = { ...sampleFields, scopeItems: "not-an-array" };
+  messagesProto.create = async () => ({
+    content: [
+      { type: "tool_use", id: "toolu_02def", name: "finalize_subcontract", input: brokenFields },
+    ],
+  });
+
+  const res = await request(app)
+    .post("/contracts/chat")
+    .send({ messages: [{ role: "user", text: "finalize it" }] });
+
+  assert.equal(res.status, 500);
+  assert.match(res.body.error, /generating or saving the document failed/);
+  assert.ok(!res.body.error.includes("map"), "raw templating error must not leak to the client");
+  assert.equal(res.body.fields.subcontractor.companyName, "Lone Star Plumbing LLC");
+});

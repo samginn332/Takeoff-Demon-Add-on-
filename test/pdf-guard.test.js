@@ -61,6 +61,36 @@ test("a PDF over the 100-page limit is skipped before ever calling Claude", asyn
   assert.equal(callCount, 0, "Claude should never be called for a file we already know is too big");
 });
 
+test("an fs error reading a stored file degrades to a skip instead of hanging the upload", async () => {
+  callCount = 0;
+  // Simulate the stored file being unreadable (locked, vanished, EIO) between
+  // multer's write and prepareFile's read — server.js captured this same fs
+  // module object at require time, so patching here intercepts its reads.
+  const realRead = fs.readFileSync;
+  fs.readFileSync = (p, ...args) => {
+    if (String(p).includes("unreadable-marker")) {
+      const e = new Error("EIO: i/o error, read");
+      e.code = "EIO";
+      throw e;
+    }
+    return realRead(p, ...args);
+  };
+  try {
+    const res = await request(app)
+      .post("/upload")
+      .attach("files", Buffer.from([0x89, 0x50, 0x4e, 0x47]), {
+        filename: "unreadable-marker.png",
+        contentType: "image/png",
+      });
+    assert.equal(res.status, 200, "the upload must respond, not hang");
+    assert.equal(res.body.analysis.status, "skipped");
+    assert.match(res.body.analysis.skippedFiles[0].reason, /Could not read this file for analysis/);
+    assert.equal(callCount, 0);
+  } finally {
+    fs.readFileSync = realRead;
+  }
+});
+
 test("a corrupted/unreadable PDF is skipped with a clear reason instead of crashing", async () => {
   callCount = 0;
   const garbage = Buffer.from("this is not actually a pdf, just bytes with a .pdf extension");

@@ -95,8 +95,11 @@ function runWithFeedback(argv, { label = null, sessionId = null, traceDir = unde
       spawnError: result.error ? result.error.message : null,
       usedShellFallback,
       durationMs,
-      stdout: scrub(tail(result.stdout)),
-      stderr: scrub(tail(result.stderr)),
+      // Redact BEFORE truncating: tail() can cut a secret mid-string at the
+      // boundary, and the surviving suffix no longer matches scrub's search.
+      // This order at worst truncates a [redacted:...] marker, never key bytes.
+      stdout: tail(scrub(result.stdout)),
+      stderr: tail(scrub(result.stderr)),
     });
   } catch (err) {
     traceError = err;

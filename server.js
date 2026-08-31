@@ -318,8 +318,18 @@ async function analyzeBatch(files) {
     return { status: "skipped", reason: "AI analysis not configured (missing ANTHROPIC_API_KEY)." };
   }
 
+  // A per-file fs error (file locked, vanished, or unreadable) must degrade to
+  // a skip like the DXF branch does — a rejection here would reject the whole
+  // /upload callback, which Express 4 never surfaces: the request would hang
+  // and the batch would never be recorded.
   const prepared = await Promise.all(
-    files.map(async (f) => ({ file: f, ...(await prepareFile(f)) }))
+    files.map(async (f) => {
+      try {
+        return { file: f, ...(await prepareFile(f)) };
+      } catch (err) {
+        return { file: f, skip: `Could not read this file for analysis (${err.message}).` };
+      }
+    })
   );
 
   const included = [];
@@ -509,21 +519,28 @@ app.post("/upload", (req, res) => {
       return res.status(400).json({ error: err.message });
     }
 
-    const rawFiles = req.files || [];
-    const analysis = await analyzeBatch(rawFiles);
-    const batch = {
-      id: `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
-      createdAt: new Date().toISOString(),
-      files: rawFiles.map((f) => ({
-        originalName: f.originalname,
-        storedName: f.filename,
-        size: f.size,
-        mimeType: f.mimetype,
-      })),
-      analysis,
-    };
-    await addBatch(batch);
-    res.json(batch);
+    // Express 4 does not forward async rejections to the error middleware, so
+    // any throw past this point would hang the request without this catch.
+    try {
+      const rawFiles = req.files || [];
+      const analysis = await analyzeBatch(rawFiles);
+      const batch = {
+        id: `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
+        createdAt: new Date().toISOString(),
+        files: rawFiles.map((f) => ({
+          originalName: f.originalname,
+          storedName: f.filename,
+          size: f.size,
+          mimeType: f.mimetype,
+        })),
+        analysis,
+      };
+      await addBatch(batch);
+      res.json(batch);
+    } catch (uploadErr) {
+      console.error("Upload processing failed:", uploadErr);
+      if (!res.headersSent) res.status(500).json({ error: "Upload processing failed." });
+    }
   });
 });
 
@@ -751,8 +768,11 @@ app.post("/contracts/chat", async (req, res) => {
     return res.status(503).json({ error: "Contract drafting requires ANTHROPIC_API_KEY." });
   }
   const incoming = Array.isArray(req.body.messages) ? req.body.messages : [];
-  if (incoming.length === 0) {
-    return res.status(400).json({ error: "messages must be a non-empty array." });
+  // Entry shape must be validated before any dereference: an async throw here
+  // never reaches the error middleware under Express 4, so a null entry would
+  // hang the request instead of returning a 400.
+  if (incoming.length === 0 || incoming.some((m) => !m || typeof m !== "object")) {
+    return res.status(400).json({ error: "messages must be a non-empty array of {role, text} objects." });
   }
   const messages = incoming.map((m) => ({
     role: m.role === "assistant" ? "assistant" : "user",
@@ -780,8 +800,12 @@ app.post("/contracts/chat", async (req, res) => {
     icl: system.meta,
   });
   const startedAt = Date.now();
+  // The try covers only the AI call: docx generation/persistence failures are
+  // local, and lumping them in here misreported them as ai_error + 502 and
+  // threw away the fields the model had already collected.
+  let response;
   try {
-    const response = await anthropic.messages.create({
+    response = await anthropic.messages.create({
       model,
       max_tokens: 1536,
       // A contract chat is 10-30 turns re-sending this byte-identical prefix;
@@ -801,12 +825,23 @@ app.post("/contracts/chat", async (req, res) => {
         response.content.filter((b) => b.type === "text").map((b) => b.text).join("\n")
       ),
     });
+  } catch (err) {
+    const reason = cleanApiErrorMessage(err, "AI request failed.");
+    safeTrace("ai_error", {
+      site: "contracts_chat",
+      model,
+      durationMs: Date.now() - startedAt,
+      reason,
+    });
+    return res.status(502).json({ error: reason });
+  }
 
-    const toolUse = response.content.find(
-      (b) => b.type === "tool_use" && b.name === "finalize_subcontract"
-    );
+  const toolUse = response.content.find(
+    (b) => b.type === "tool_use" && b.name === "finalize_subcontract"
+  );
 
-    if (toolUse) {
+  if (toolUse) {
+    try {
       const docxBuffer = await generateSubcontractDocx(toolUse.input);
       const id = `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
       const storedName = `${id}.docx`;
@@ -827,23 +862,23 @@ app.post("/contracts/chat", async (req, res) => {
         downloadUrl: `/contracts/${id}/download`,
         fields: toolUse.input,
       });
+    } catch (err) {
+      console.error("Contract generation failed:", err);
+      safeTrace("contract_error", { site: "contracts_chat", reason: err.message });
+      // Keep the raw fs/templating message out of the client response, but
+      // return the collected fields so the work the model did isn't lost.
+      return res.status(500).json({
+        error: "The AI collected the contract fields, but generating or saving the document failed.",
+        fields: toolUse.input,
+      });
     }
-
-    const text = response.content
-      .filter((b) => b.type === "text")
-      .map((b) => b.text)
-      .join("\n");
-    res.json({ done: false, reply: text });
-  } catch (err) {
-    const reason = cleanApiErrorMessage(err, "AI request failed.");
-    safeTrace("ai_error", {
-      site: "contracts_chat",
-      model: "claude-sonnet-5",
-      durationMs: Date.now() - startedAt,
-      reason,
-    });
-    res.status(502).json({ error: reason });
   }
+
+  const text = response.content
+    .filter((b) => b.type === "text")
+    .map((b) => b.text)
+    .join("\n");
+  res.json({ done: false, reply: text });
 });
 
 app.get("/contracts", (_req, res) => {
