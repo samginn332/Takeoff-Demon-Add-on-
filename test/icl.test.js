@@ -154,7 +154,7 @@ test("a note containing a literal closing tag cannot break out of its trajectory
 test("buildSystemPrompt with empty knowledge and trajectories is the core prompt alone", () => {
   const { prompt, meta } = buildSystemPrompt({ core: "You are the core." });
   assert.strictEqual(prompt, "You are the core.");
-  assert.deepStrictEqual(meta, { knowledgeFiles: [], trajectoryCount: 0, chars: prompt.length });
+  assert.deepStrictEqual(meta, { knowledgeFiles: [], trajectoryCount: 0, lessonCount: 0, chars: prompt.length });
   assert.ok(!prompt.includes("## Domain knowledge"));
   assert.ok(!prompt.includes("## Past human corrections"));
 });

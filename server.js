@@ -21,7 +21,8 @@ const {
 const SUPPORTED_QUANTITY_TYPES = ["square_footage", "linear_footage"];
 const { buildCorrectionsReport } = require("./lib/report");
 const { createTraceSession } = require("./lib/trace");
-const { loadKnowledge, buildTrajectories, buildSystemPrompt } = require("./lib/icl");
+const { loadKnowledge, buildTrajectories, buildExperimentLessons, buildSystemPrompt } = require("./lib/icl");
+const { makeExperimentLog } = require("./lib/experiments");
 const { critiqueTakeoffSummary, critiqueContractPayload, critiqueTakeoffGeometry } = require("./lib/critic");
 // Pure dependency-injected loop — safe in the server graph, unlike run-feedback.
 const { runWithReflexion } = require("./agent/reflexion");
@@ -189,6 +190,13 @@ const MARKUP_DIR = path.join(UPLOAD_DIR, "markups");
 // which relies on very new JS builtins (e.g. Map.getOrInsertComputed).
 const PDFJS_DIR = path.join(__dirname, "node_modules", "pdfjs-dist", "legacy", "build");
 fs.mkdirSync(MARKUP_DIR, { recursive: true });
+
+// Evolution runs are operator-side (agent tooling writes this log directly on
+// the same disk); the server only reads it — for telemetry and for lesson
+// injection. No write endpoint on purpose: these records feed future system
+// prompts, and an unauthenticated write surface for prompt-bound content
+// would reopen the injection door the trajectory envelope closed.
+const experimentLog = makeExperimentLog(path.join(UPLOAD_DIR, "data", "experiments.jsonl"));
 
 const takeoffsStore = makeJsonFileStore(path.join(UPLOAD_DIR, "data", "takeoffs.json"));
 const correctionsStore = makeJsonFileStore(path.join(UPLOAD_DIR, "data", "corrections.json"));
@@ -385,6 +393,7 @@ async function analyzeBatch(files) {
       takeoffs: takeoffsStore.readAll(),
       corrections: correctionsStore.readAll(),
     }),
+    lessons: buildExperimentLessons({ experiments: experimentLog.readAll() }),
   });
 
   const model = "claude-sonnet-5";
@@ -800,6 +809,11 @@ app.post("/api/takeoffs/:id/review", (req, res) => {
 
 app.get("/api/reviews", (_req, res) => {
   res.json({ reviews: reviewsStore.readAll() });
+});
+
+// Trial-run telemetry: past evolution experiments, newest last (file order).
+app.get("/api/experiments", (_req, res) => {
+  res.json({ experiments: experimentLog.readAll() });
 });
 
 app.get("/api/reports/corrections", (_req, res) => {
