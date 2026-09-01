@@ -24,8 +24,10 @@ const { createTraceSession } = require("./lib/trace");
 const { loadKnowledge, buildTrajectories, buildExperimentLessons, buildSystemPrompt } = require("./lib/icl");
 const { makeExperimentLog } = require("./lib/experiments");
 const { critiqueTakeoffSummary, critiqueContractPayload, critiqueTakeoffGeometry } = require("./lib/critic");
-// Pure dependency-injected loop — safe in the server graph, unlike run-feedback.
+const { sampleBestOfN } = require("./lib/best-of-n");
+// Pure dependency-injected loops/adapters — safe in the server graph, unlike run-feedback.
 const { runWithReflexion } = require("./agent/reflexion");
+const { criticScore } = require("./agent/evolution");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -319,7 +321,7 @@ async function prepareFile(file) {
   return { skip: `File type ${ext || mimeType} isn't supported for AI analysis yet — view it manually.` };
 }
 
-async function analyzeBatch(files) {
+async function analyzeBatch(files, { highPrecision = false } = {}) {
   if (!anthropic) {
     safeTrace("ai_skipped", {
       site: "analyzeBatch",
@@ -435,28 +437,89 @@ async function analyzeBatch(files) {
       stopReason: message.stop_reason || null,
       text: capText(text),
     });
-    return text;
+    // stopReason travels with the text: a max_tokens-truncated summary can
+    // carry all four section markers and score perfectly on structure alone.
+    return { text, stopReason: message.stop_reason || null };
+  }
+
+  // Issues for a {text, stopReason} candidate: a cut-off response is
+  // unusable whatever its structure says.
+  function summaryCandidateIssues(candidate) {
+    const issues = [];
+    if (candidate && candidate.stopReason === "max_tokens") {
+      issues.push({ code: "truncated", message: "Response was cut off at the output-token cap." });
+    }
+    issues.push(...critiqueTakeoffSummary(candidate ? candidate.text : "", { skippedFiles }).issues);
+    return issues;
   }
 
   const baseMessages = [{ role: "user", content }];
   const overallStartedAt = Date.now();
   try {
-    const firstText = await callSummaryModel(baseMessages, "analyzeBatch");
+    // High-precision tier (opt-in — 3x API cost is the caller's explicit
+    // choice, never a default): sample N=3 candidate summaries, score each
+    // with the summary critic, and seed the reflexion loop with the best
+    // real candidate. A clean winner exits reflexion with zero extra calls;
+    // an imperfect one gets the same repair the standard tier would run —
+    // a tier named high_precision must never deliver a WORSE-validated
+    // result than the default path.
+    let sampling = null;
+    let seedCandidate = null;
+    if (highPrecision) {
+      const bonCandidates = [];
+      const bon = await sampleBestOfN({
+        n: 3,
+        // criticScore is 100 minus 20 per defect; the threshold only shapes
+        // the reported sampling.status — every outcome routes through the
+        // reflexion gate below.
+        threshold: 80,
+        generator: async (i) => {
+          const candidate = await callSummaryModel(baseMessages, `analyzeBatch_bon_${i + 1}`);
+          bonCandidates[i] = candidate;
+          return candidate;
+        },
+        evaluator: async (candidate) => {
+          const issues = summaryCandidateIssues(candidate);
+          // Disqualifiers, not mere defects: an empty or truncated candidate
+          // must be unelectable at ANY threshold (an empty summary's single
+          // "empty" issue would otherwise score a passing 80).
+          if (issues.some((i) => i.code === "empty" || i.code === "truncated")) {
+            return { score: 0, defects: issues.map((i) => ({ code: i.code, message: i.message })) };
+          }
+          return criticScore({ issues });
+        },
+        onEvent: (type, payload) => safeTrace(type, { site: "analyzeBatch", ...payload }),
+      });
+      sampling = {
+        selectedCandidate: bon.metadata.selection.index,
+        candidateScores: bon.metadata.candidates.map((c) => c.score),
+        selectionMargin: bon.metadata.selection.margin,
+        status: bon.status,
+      };
+      // Seed reflexion with the best candidate that actually generated —
+      // three paid completions must never be thrown away on a near miss.
+      const winnerMeta = bon.metadata.candidates[bon.metadata.selection.index];
+      if (winnerMeta && !winnerMeta.failed) {
+        seedCandidate = bonCandidates[bon.metadata.selection.index] ?? null;
+      }
+    }
+
+    const firstCandidate = seedCandidate ?? (await callSummaryModel(baseMessages, "analyzeBatch"));
     // Critic + reflexion: a summary missing its required sections or ignoring
     // stored-for-manual-review files goes back to the model with the critic's
     // findings, up to the hard cap. On exhaustion the summary is still
     // returned (it's advisory) but flagged with the outstanding issues —
     // honest caveats beat silently dropping the analysis.
     const result = await runWithReflexion({
-      initial: firstText,
-      critique: (t) => critiqueTakeoffSummary(t, { skippedFiles }).issues,
+      initial: firstCandidate,
+      critique: summaryCandidateIssues,
       reflect: (prev, issues) =>
         callSummaryModel(
           [
             ...baseMessages,
             // The API rejects empty text blocks (min length 1) — and an empty
             // first summary is precisely the failure this reflection repairs.
-            { role: "assistant", content: [{ type: "text", text: prev && prev.trim() ? prev : "(no summary was produced)" }] },
+            { role: "assistant", content: [{ type: "text", text: prev && prev.text && prev.text.trim() ? prev.text : "(no summary was produced)" }] },
             {
               role: "user",
               content: [
@@ -476,7 +539,8 @@ async function analyzeBatch(files) {
       onEvent: (type, payload) => safeTrace(type, { site: "analyzeBatch", ...payload }),
     });
 
-    const out = { status: "ok", text: result.output, skippedFiles };
+    const out = { status: "ok", text: result.output ? result.output.text : "", skippedFiles };
+    if (sampling) out.sampling = sampling;
     if (result.repaired) out.repaired = true;
     if (!result.ok) out.criticIssues = result.issues.map((i) => i.message);
     return out;
@@ -587,7 +651,12 @@ app.post("/upload", (req, res) => {
     // any throw past this point would hang the request without this catch.
     try {
       const rawFiles = req.files || [];
-      const analysis = await analyzeBatch(rawFiles);
+      // Opt-in high-precision sampling: a multipart form field or header.
+      const highPrecision =
+        req.body?.high_precision === "true" ||
+        req.body?.high_precision === true ||
+        req.headers["x-high-precision"] === "true";
+      const analysis = await analyzeBatch(rawFiles, { highPrecision });
       const batch = {
         id: `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
         createdAt: new Date().toISOString(),
