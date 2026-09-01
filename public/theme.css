@@ -87,7 +87,7 @@ body > * { animation: fadeIn 0.4s var(--ease) both; }
 }
 .brand svg { flex-shrink: 0; }
 
-h1 { margin: 0 0 0.25rem; font-size: 1.7rem; font-weight: 600; letter-spacing: -0.01em; color: #f2f2f0; }
+h1 { margin: 0 0 0.25rem; font-size: 1.7rem; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
 h2 { font-size: 1rem; margin: 2rem 0 0.75rem; color: var(--text); font-weight: 600; }
 h3 { font-size: 0.95rem; margin: 0 0 0.35rem; color: var(--text); font-weight: 600; }
 
@@ -147,7 +147,7 @@ input[type="file"] { padding: 0.5rem; border: 1px dashed var(--border-soft); bor
 .confidence-low, .confidence-invalid { color: var(--red); background: var(--red-bg); }
 .status.approved { color: var(--green); background: var(--green-bg); }
 .status.corrected { color: var(--amber); background: var(--amber-bg); }
-.status.unreviewed { color: var(--text-faint); background: var(--border); }
+.status.unreviewed { color: var(--text-muted); background: var(--border); }
 
 /* index.html: upload batch cards */
 .batch-card, .card, .contract-card, .done-card {
@@ -174,7 +174,7 @@ input[type="file"] { padding: 0.5rem; border: 1px dashed var(--border-soft); bor
 .skipped-note { color: var(--amber); font-size: 0.78rem; margin-top: 0.5rem; font-style: italic; }
 
 /* takeoffs.html review cards */
-.value { font-size: 1.3rem; font-weight: 700; color: #f2f2f0; }
+.value { font-size: 1.3rem; font-weight: 700; color: var(--text); }
 .value .unit { font-size: 0.85rem; font-weight: 500; color: var(--text-muted); }
 .reasons { color: var(--text-muted); font-size: 0.8rem; margin: 0.4rem 0 0.6rem; }
 .markup img { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; margin: 0.5rem 0; }
@@ -196,7 +196,7 @@ input[type="file"] { padding: 0.5rem; border: 1px dashed var(--border-soft); bor
   animation: fadeInUp 0.35s var(--ease) both;
 }
 .stat:hover { transform: translateY(-2px); border-color: var(--accent); }
-.stat .n { font-size: 1.5rem; font-weight: 700; display: block; color: #f2f2f0; transition: color 0.15s var(--ease); }
+.stat .n { font-size: 1.5rem; font-weight: 700; display: block; color: var(--text); transition: color 0.15s var(--ease); }
 .stat:hover .n { color: var(--accent-strong); }
 .stat .label { color: var(--text-faint); font-size: 0.75rem; }
 table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
@@ -219,7 +219,7 @@ tr.warn td { color: var(--red); }
 }
 .step.active { background: var(--accent); color: var(--accent-contrast); border-color: var(--accent); font-weight: 600; animation: pulseGlow 2s ease-in-out infinite; }
 .step.done { border-color: var(--green); color: var(--green); }
-#canvasWrap { position: relative; border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 70vh; background: #1c1d23; }
+#canvasWrap { position: relative; border: 1px solid var(--border); border-radius: 8px; overflow: auto; max-height: 70vh; background: var(--bg-input); }
 canvas { display: block; cursor: crosshair; }
 #canvasWrap:fullscreen, #canvasWrap:-webkit-full-screen {
   max-height: none;
@@ -281,7 +281,7 @@ textarea { flex: 1; resize: vertical; min-height: 2.5rem; }
   50% { opacity: 1; transform: translateX(-50%) scale(1.1); }
 }
 .hero h1 {
-  background-image: linear-gradient(100deg, #f2f2f0 42%, var(--accent-strong) 50%, #f2f2f0 58%);
+  background-image: linear-gradient(100deg, var(--text) 42%, var(--accent-strong) 50%, var(--text) 58%);
   background-size: 220% 100%;
   background-position: 200% 0;
   -webkit-background-clip: text;
@@ -384,3 +384,107 @@ textarea { flex: 1; resize: vertical; min-height: 2.5rem; }
   background: var(--bg-panel);
   animation: fadeIn 0.4s var(--ease) both;
 }
+
+/* --- Light theme (data-theme="light" on <html>, toggled by app.js) --- */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f5f3ef;
+  --bg-panel: #fcfbf9;
+  --bg-input: #ffffff;
+  --border: #ddd8d0;
+  --border-soft: #cfc9bf;
+  --text: #23252b;
+  --text-dim: #3c3f46;
+  --text-muted: #70747c;
+  --text-faint: #9a9ea6;
+  --accent: #cf5138;
+  --accent-strong: #b34029;
+  --accent-contrast: #ffffff;
+  --accent-bg: rgba(207, 81, 56, 0.1);
+  --green: #2e7d4a;
+  --green-bg: rgba(46, 125, 74, 0.1);
+  --amber: #9c6f1f;
+  --amber-bg: rgba(156, 111, 31, 0.12);
+  --red: #c4373e;
+  --red-bg: rgba(196, 55, 62, 0.1);
+  --shadow-card: 0 1px 2px rgba(35, 37, 43, 0.08);
+  --shadow-card-hover: 0 10px 28px rgba(35, 37, 43, 0.12), 0 0 0 1px rgba(207, 81, 56, 0.18);
+}
+
+/* Fixed theme toggle, injected by app.js on every page. Overrides the global
+   accent button styling — this is chrome, not a call to action. */
+button.theme-toggle {
+  position: fixed;
+  top: 0.9rem;
+  right: 0.9rem;
+  z-index: 50;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+}
+button.theme-toggle:hover:not(:disabled) {
+  background: var(--bg-panel);
+  color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: none;
+  transform: none;
+}
+
+/* Dashboard telemetry (index.html): real data only — experiments log,
+   corrections report, upload history. */
+.telemetry {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-panel);
+  padding: 0.9rem 1rem;
+  margin-top: 0.85rem;
+  animation: fadeInUp 0.35s var(--ease) both;
+}
+.telemetry h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.exp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.75rem;
+  font-size: 0.78rem;
+  padding: 0.32rem 0;
+  border-bottom: 1px dashed var(--border);
+  color: var(--text-dim);
+}
+.exp-row:last-child { border-bottom: none; }
+.exp-row .goal { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.badge {
+  display: inline-block;
+  padding: 0.08rem 0.5rem;
+  border-radius: 12px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.badge.ok { color: var(--green); background: var(--green-bg); }
+.badge.warn { color: var(--amber); background: var(--amber-bg); }
+.badge.err { color: var(--red); background: var(--red-bg); }
+
+/* Critic defect overlay: shown when an AI output was flagged or auto-repaired. */
+.critic-issues {
+  margin-top: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  border-left: 3px solid var(--amber);
+  background: var(--amber-bg);
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  border-radius: 0 6px 6px 0;
+}
+.critic-issues strong { color: var(--amber); }
+.critic-issues ul { margin: 0.3rem 0 0; padding-left: 1.1rem; }

@@ -37,7 +37,7 @@ async function runWithReflexion({ initial, critique, reflect, maxReflections = H
     try {
       output = await reflect(output, issues, attempts);
     } catch (err) {
-      emit("reflexion_error", { attempt: attempts, reason: err.message });
+      emit("reflexion_error", { attempt: attempts, reason: err?.message ?? String(err) });
       return { ok: false, output, issues, attempts, repaired: false, exhausted: true, reflectError: err };
     }
     issues = critique(output) || [];

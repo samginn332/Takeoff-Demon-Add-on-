@@ -98,7 +98,7 @@ async function runEvolution({
     } catch (err) {
       // A throwing evaluator (network-backed critics exist by design) must
       // return the documented structured error, not a raw rejection.
-      emit("evolution_error", { goal, trial: 0, reason: err.message });
+      emit("evolution_error", { goal, trial: 0, reason: err?.message ?? String(err) });
       return errorResult(err, 0);
     }
     best = baseline;
@@ -115,7 +115,7 @@ async function runEvolution({
     try {
       candidate = await mutate(best, bestEvaluation, trialsRun);
     } catch (err) {
-      emit("evolution_error", { goal, trial: trialsRun, reason: err.message });
+      emit("evolution_error", { goal, trial: trialsRun, reason: err?.message ?? String(err) });
       return errorResult(err, trialsRun);
     }
 
@@ -127,12 +127,12 @@ async function runEvolution({
       // applied somewhere) but never scored — roll it back before returning,
       // or the "a degraded trial is never retained" guarantee breaks on the
       // exact path where nothing vouches for the candidate at all.
-      emit("evolution_error", { goal, trial: trialsRun, reason: err.message });
+      emit("evolution_error", { goal, trial: trialsRun, reason: err?.message ?? String(err) });
       if (typeof rollback === "function") {
         try {
-          await rollback(candidate, { score: null, defects: [{ code: "evaluate_error", message: err.message }] });
+          await rollback(candidate, { score: null, defects: [{ code: "evaluate_error", message: err?.message ?? String(err) }] });
         } catch (rollbackErr) {
-          emit("evolution_rollback_error", { goal, trial: trialsRun, reason: rollbackErr.message });
+          emit("evolution_rollback_error", { goal, trial: trialsRun, reason: rollbackErr?.message ?? String(rollbackErr) });
         }
       }
       return errorResult(err, trialsRun);
@@ -154,7 +154,7 @@ async function runEvolution({
           await rollback(candidate, evaluation);
         } catch (err) {
           // A failed cleanup must not destroy the run or its history.
-          emit("evolution_rollback_error", { goal, trial: trialsRun, reason: err.message });
+          emit("evolution_rollback_error", { goal, trial: trialsRun, reason: err?.message ?? String(err) });
         }
       }
     }

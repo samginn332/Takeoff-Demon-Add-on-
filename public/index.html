@@ -6,7 +6,9 @@
     <title>Takeoff-Demon — Upload</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" />
+    <script>try{var t=localStorage.getItem("td-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
     <link rel="stylesheet" href="/theme.css" />
+    <script src="/app.js" defer></script>
     <style>
       body { max-width: 640px; }
     </style>
@@ -27,6 +29,7 @@
         PDF, PNG, JPG, WebP, and DXF files get one combined AI takeoff summary across the whole batch.
       </p>
     </div>
+    <div class="stats" id="dashStats" aria-label="Workspace overview"></div>
     <form id="form">
       <label class="dropzone" id="dropzone" for="files">
         <svg class="dz-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -48,6 +51,11 @@
       <button type="submit" id="submit">Upload</button>
     </form>
     <div id="result"></div>
+
+    <div class="telemetry" id="telemetry">
+      <h3>Evolution runs</h3>
+      <div id="telemetryBody"><span class="empty">Loading…</span></div>
+    </div>
 
     <h2>Past uploads</h2>
     <div id="history"></div>
@@ -207,6 +215,31 @@
         }
         card.appendChild(analysis);
 
+        // Self-repair transparency: show when the summary was auto-corrected
+        // by the reflexion loop, and surface any unresolved critic findings
+        // so the reader knows exactly what to double-check.
+        if (batch.analysis.repaired) {
+          const badge = document.createElement("span");
+          badge.className = "badge ok";
+          badge.textContent = "auto-repaired after validation ✓";
+          card.appendChild(badge);
+        }
+        if (batch.analysis.criticIssues && batch.analysis.criticIssues.length > 0) {
+          const issues = document.createElement("div");
+          issues.className = "critic-issues";
+          const head = document.createElement("strong");
+          head.textContent = "Automated validation flagged this summary — review before relying on it:";
+          issues.appendChild(head);
+          const list = document.createElement("ul");
+          for (const message of batch.analysis.criticIssues) {
+            const li = document.createElement("li");
+            li.textContent = message;
+            list.appendChild(li);
+          }
+          issues.appendChild(list);
+          card.appendChild(issues);
+        }
+
         if (batch.analysis.skippedFiles && batch.analysis.skippedFiles.length > 0) {
           const note = document.createElement("div");
           note.className = "skipped-note";
@@ -237,6 +270,80 @@
           }
         } catch {
           // History is best-effort; ignore failures here.
+        }
+      }
+
+      // Dashboard: real numbers from real endpoints — the corrections report,
+      // the evolution experiment log, and upload history. Nothing simulated.
+      function statEl(n, label) {
+        const div = document.createElement("div");
+        div.className = "stat";
+        const num = document.createElement("span");
+        num.className = "n";
+        num.textContent = n;
+        const lab = document.createElement("span");
+        lab.className = "label";
+        lab.textContent = label;
+        div.appendChild(num);
+        div.appendChild(lab);
+        return div;
+      }
+
+      async function loadDashboard() {
+        const stats = document.getElementById("dashStats");
+        const telemetryBody = document.getElementById("telemetryBody");
+        let telemetryRendered = false;
+        try {
+          const [reportRes, expRes] = await Promise.all([
+            fetch("/api/reports/corrections"),
+            fetch("/api/experiments"),
+          ]);
+          if (reportRes.ok) {
+            const report = await reportRes.json();
+            stats.innerHTML = "";
+            stats.appendChild(statEl(report.totals.takeoffs, "takeoffs"));
+            stats.appendChild(statEl(report.totals.corrections, "corrections"));
+            // rates.* are already 0-100 percentages (see reports.html).
+            stats.appendChild(statEl(`${Math.round(report.rates.reviewRate)}%`, "reviewed"));
+          }
+          if (expRes.ok) {
+            const body = await expRes.json();
+            const experiments = body.experiments || [];
+            stats.appendChild(statEl(experiments.length, "evolution runs"));
+            telemetryBody.innerHTML = "";
+            telemetryRendered = true;
+            if (experiments.length === 0) {
+              const empty = document.createElement("span");
+              empty.className = "empty";
+              empty.textContent = "No evolution runs recorded yet — improvement trials will appear here when an operator runs one.";
+              telemetryBody.appendChild(empty);
+            } else {
+              for (const exp of experiments.slice(-5).reverse()) {
+                const row = document.createElement("div");
+                row.className = "exp-row";
+                const goal = document.createElement("span");
+                goal.className = "goal";
+                goal.textContent = exp.goal || "(unstated goal)";
+                const badge = document.createElement("span");
+                badge.className = `badge ${exp.outcome === "converged" ? "ok" : exp.outcome === "error" ? "err" : "warn"}`;
+                badge.textContent = exp.outcome + (exp.finalScore !== null && exp.finalScore !== undefined ? ` · ${exp.finalScore}` : "");
+                row.appendChild(goal);
+                row.appendChild(badge);
+                telemetryBody.appendChild(row);
+              }
+            }
+          }
+        } catch {
+          // Dashboard is best-effort chrome; the upload flow never depends on it.
+        } finally {
+          // Never leave "Loading…" standing after a failed or partial fetch.
+          if (!telemetryRendered) {
+            telemetryBody.innerHTML = "";
+            const unavailable = document.createElement("span");
+            unavailable.className = "empty";
+            unavailable.textContent = "Telemetry unavailable right now.";
+            telemetryBody.appendChild(unavailable);
+          }
         }
       }
 
@@ -275,6 +382,7 @@
       });
 
       loadHistory();
+      loadDashboard();
     </script>
   </body>
 </html>
