@@ -24,12 +24,43 @@
   --shadow-card-hover: 0 10px 28px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(226, 102, 79, 0.15);
   --shadow-accent-glow: 0 0 0 3px var(--accent-bg);
   --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+  /* One motion scale for the whole app: micro (hover/press), standard
+     (reveals, state changes), deliberate (page-level entrances). */
+  --dur-1: 0.15s;
+  --dur-2: 0.3s;
+  --dur-3: 0.5s;
 }
+
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
+
+/* Cross-page transitions where the browser supports them; pure enhancement. */
+@view-transition { navigation: auto; }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+}
+
+/* Keyboard navigation must be visible everywhere, without haunting mouse
+   users: :focus-visible only. Inputs keep their own accent focus style. */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Outlines follow each element's own border curvature; only bare links (no
+   author radius) get rounded ring corners — a global border-radius here
+   would reshape buttons on keyboard focus. */
+a:focus-visible { border-radius: 4px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
 
 * { box-sizing: border-box; }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  /* iteration-count 1 matters: without it, infinite animations (skeleton
+     sweep, typing dots) freeze at an arbitrary mid-phase frame instead of
+     settling to their clean resting state. */
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }
 
 body {
@@ -87,7 +118,7 @@ body > * { animation: fadeIn 0.4s var(--ease) both; }
 }
 .brand svg { flex-shrink: 0; }
 
-h1 { margin: 0 0 0.25rem; font-size: 1.7rem; font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
+h1 { margin: 0 0 0.25rem; font-size: clamp(1.35rem, 5vw, 1.7rem); font-weight: 600; letter-spacing: -0.01em; color: var(--text); }
 h2 { font-size: 1rem; margin: 2rem 0 0.75rem; color: var(--text); font-weight: 600; }
 h3 { font-size: 0.95rem; margin: 0 0 0.35rem; color: var(--text); font-weight: 600; }
 
@@ -107,7 +138,7 @@ button {
   transition: background 0.15s var(--ease), transform 0.1s var(--ease), box-shadow 0.15s var(--ease);
 }
 button:hover:not(:disabled) { background: var(--accent-strong); box-shadow: 0 4px 14px rgba(226, 102, 79, 0.28); transform: translateY(-1px); }
-button:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
+button:active:not(:disabled) { transform: translateY(0) scale(0.98); box-shadow: none; }
 button.secondary {
   background: transparent;
   color: var(--text-dim);
@@ -256,7 +287,7 @@ dialog { border-radius: 8px; border: 1px solid var(--border); padding: 1rem; bac
 .msg.user { align-self: flex-end; background: var(--accent); color: var(--accent-contrast); }
 .msg.assistant { align-self: flex-start; border: 1px solid var(--border); color: var(--text-dim); }
 .msg.err { align-self: flex-start; border: 1px solid var(--red); color: var(--red); }
-form { display: flex; gap: 0.5rem; }
+form { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 textarea { flex: 1; resize: vertical; min-height: 2.5rem; }
 .done-card a { font-weight: 600; }
 
@@ -356,16 +387,43 @@ textarea { flex: 1; resize: vertical; min-height: 2.5rem; }
 .dropzone .dz-icon { display: block; margin: 0 auto 0.6rem; color: var(--text-faint); transition: color 0.15s var(--ease), transform 0.15s var(--ease); }
 .dropzone.drag-over .dz-icon { color: var(--accent); transform: translateY(-2px); }
 .dropzone .dz-files { margin-top: 0.6rem; color: var(--text-dim); font-size: 0.8rem; }
-.dropzone input[type="file"] { display: none; }
+/* Visually hidden but still FOCUSABLE — display:none would drop the file
+   input from the tab order entirely, making file selection impossible by
+   keyboard. The focus ring draws on the dropzone itself. */
+.dropzone { position: relative; }
+.dropzone input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.dropzone:has(input[type="file"]:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
+/* Always occupies its 6px — toggling via opacity instead of display keeps
+   the upload button from jumping when a transfer starts (zero layout shift).
+   flex-basis 100% + order 1 give it its own full-width row AFTER the
+   dropzone+button row (form wraps) instead of squeezing them as a row item. */
 .progress-track {
   width: 100%;
+  flex-basis: 100%;
+  order: 1;
   height: 6px;
   border-radius: 20px;
   background: var(--border);
   overflow: hidden;
   margin-top: 0.6rem;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease);
 }
+.progress-track.active { opacity: 1; }
 .progress-fill {
   height: 100%;
   width: 0%;
@@ -488,3 +546,117 @@ button.theme-toggle:hover:not(:disabled) {
 }
 .critic-issues strong { color: var(--amber); }
 .critic-issues ul { margin: 0.3rem 0 0; padding-left: 1.1rem; }
+
+/* --- Polish layer: loading, feedback, reveal, responsive --- */
+
+/* Skeleton loaders: shimmer placeholders shaped like the content they stand
+   in for, so panels don't pop from empty to full. */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--border);
+  min-height: 0.9rem;
+}
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, var(--border-soft), transparent);
+  animation: skeletonSweep 1.4s var(--ease) infinite;
+}
+@keyframes skeletonSweep {
+  to { transform: translateX(100%); }
+}
+.skeleton-card { height: 5.5rem; border-radius: 8px; margin-bottom: 1.1rem; }
+.skeleton-row { height: 0.95rem; margin: 0.5rem 0; }
+.skeleton-row.short { width: 55%; }
+.skeleton-stat { height: 4.4rem; min-width: 9rem; flex: 0 1 auto; border-radius: 8px; }
+
+/* Success flash: one green pulse when an action completes. Comma-joined with
+   the card entrance animation — the shorthand would otherwise REPLACE it and
+   the flashed card would pop in with no fade (the cascade conflict class the
+   data-reveal rules also guard against). Box-shadow only — no layout impact. */
+.flash-ok { animation: fadeInUp 0.35s var(--ease) both, flashOk 0.9s var(--ease) 1; }
+@keyframes flashOk {
+  0% { box-shadow: 0 0 0 0 var(--green-bg); border-color: var(--green); }
+  55% { box-shadow: 0 0 0 8px transparent; border-color: var(--green); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+/* Error shake: one short horizontal shudder on failure states. */
+.shake-err { animation: shakeX 0.35s var(--ease) 1; }
+@keyframes shakeX {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-5px); }
+  55% { transform: translateX(4px); }
+  80% { transform: translateX(-2px); }
+}
+
+/* Chat typing indicator: three breathing dots while the assistant thinks. */
+.msg.typing { display: inline-flex; gap: 0.35rem; align-items: center; padding: 0.75rem 0.95rem; }
+.msg.typing i {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  /* --text-muted, not faint: the dots must clear the 3:1 non-text contrast
+     floor in both themes even at the animation's dim phase. */
+  background: var(--text-muted);
+  animation: typingDot 1.1s ease-in-out infinite;
+}
+
+/* Screen-reader-only text: rendered for assistive tech, invisible on screen. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.msg.typing i:nth-child(2) { animation-delay: 0.18s; }
+.msg.typing i:nth-child(3) { animation-delay: 0.36s; }
+@keyframes typingDot {
+  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+
+/* Chat messages slide in as they arrive. */
+.msg { animation: fadeInUp 0.25s var(--ease) both; }
+
+/* Scroll-triggered reveals: elements marked data-reveal start hidden ONLY
+   once app.js has signaled it is present (html.js-reveal), so content is
+   never lost if scripts fail. Opacity/transform only — GPU-friendly, no
+   layout shift. Reduced-motion users get instant content (the global
+   animation kill-switch also zeroes the transition). */
+.js-reveal [data-reveal] {
+  /* The body>* entrance animation would outrank the hidden state in the
+     cascade (animations beat declarations); reveal elements opt out of it
+     and use the transition instead. */
+  animation: none;
+  transition: opacity var(--dur-3) var(--ease), transform var(--dur-3) var(--ease);
+}
+.js-reveal [data-reveal]:not(.revealed) { opacity: 0; transform: translateY(12px); }
+
+/* Tables scroll inside their own container on narrow screens instead of
+   stretching the page sideways. */
+@media (max-width: 700px) {
+  body { padding: 1.5rem 0.95rem 3rem; }
+  table { display: block; overflow-x: auto; white-space: nowrap; }
+  .stats { gap: 0.6rem; }
+  .stats .stat { flex: 1 1 42%; min-width: 7.5rem; }
+  .skeleton-stat { flex: 1 1 42%; min-width: 7.5rem; }
+  button.theme-toggle { top: 0.55rem; right: 0.55rem; padding: 0.25rem 0.55rem; }
+  .msg { max-width: 100%; }
+  .hero-glow { width: 18rem; height: 18rem; top: -2.5rem; }
+}
+@media (max-width: 430px) {
+  .controls { gap: 0.45rem; }
+  .actions input { min-width: 0; }
+  form { flex-wrap: wrap; }
+  form button[type="submit"] { flex: 1 1 auto; }
+}

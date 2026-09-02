@@ -24,7 +24,16 @@
       A read-only rollup of the corrections and review logs — no scoring or learning happens here,
       it just makes the existing logs visible in aggregate instead of write-only.
     </p>
-    <div id="body"><span class="spinner"></span>Loading…</div>
+    <div id="body" aria-busy="true">
+      <div class="stats">
+        <div class="skeleton skeleton-stat"></div>
+        <div class="skeleton skeleton-stat"></div>
+        <div class="skeleton skeleton-stat"></div>
+        <div class="skeleton skeleton-stat"></div>
+      </div>
+      <div class="skeleton skeleton-row" style="margin-top:1.5rem"></div>
+      <div class="skeleton skeleton-row short"></div>
+    </div>
 
     <script>
       const body = document.getElementById("body");
@@ -41,6 +50,7 @@
           const res = await fetch("/api/reports/corrections");
           const r = await res.json();
           body.innerHTML = "";
+          body.removeAttribute("aria-busy");
 
           if (r.totals.takeoffs === 0) {
             body.appendChild(el("p", "empty-state", "No takeoffs saved yet."));
@@ -110,7 +120,8 @@
             body.appendChild(table);
           }
         } catch (e) {
-          body.className = "err";
+          body.removeAttribute("aria-busy");
+          body.className = "err shake-err";
           body.textContent = `Could not load report: ${e.message}`;
         }
       }

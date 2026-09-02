@@ -24,7 +24,11 @@
       Every saved takeoff, newest first, with its markup proof and confidence reasoning.
       Approve what's right; correct what's wrong — both get logged.
     </p>
-    <div id="list"><span class="spinner"></span>Loading…</div>
+    <div id="list" aria-busy="true">
+      <div class="skeleton skeleton-card"></div>
+      <div class="skeleton skeleton-card"></div>
+      <div class="skeleton skeleton-card"></div>
+    </div>
 
     <script>
       const list = document.getElementById("list");
@@ -48,6 +52,7 @@
           const { reviews } = await reviewsRes.json();
 
           list.innerHTML = "";
+          list.removeAttribute("aria-busy");
           if (takeoffs.length === 0) {
             list.className = "empty-state";
             list.textContent = "No takeoffs saved yet. Upload a plan and run one from the upload page.";
@@ -63,7 +68,8 @@
             ));
           }
         } catch (e) {
-          list.className = "err";
+          list.removeAttribute("aria-busy");
+          list.className = "err shake-err";
           list.textContent = `Could not load takeoffs: ${e.message}`;
         }
       }

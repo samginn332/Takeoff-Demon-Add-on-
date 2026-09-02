@@ -24,8 +24,8 @@
       Walks you field-by-field through an AMS subcontract, then generates the filled Word document.
     </p>
 
-    <div id="chat"></div>
-    <div id="doneArea"></div>
+    <div id="chat" aria-live="polite"></div>
+    <div id="doneArea" aria-live="polite"></div>
     <form id="form">
       <textarea id="input" placeholder="Describe the subcontract you need..." required></textarea>
       <button type="submit" id="submit">Send</button>
@@ -67,6 +67,28 @@
           el.textContent = text;
         }
         chat.appendChild(el);
+        scrollChatToLatest();
+      }
+
+      function scrollChatToLatest() {
+        const last = chat.lastElementChild;
+        if (!last) return;
+        const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        last.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "nearest" });
+      }
+
+      // Three breathing dots while the assistant is thinking — removed the
+      // moment a real reply (or an error) lands.
+      function showTyping() {
+        const el = document.createElement("div");
+        el.className = "msg assistant typing";
+        // Real (visually hidden) text, not aria-label: a generic div's label
+        // is ignored in accessible-name computation, so the live region would
+        // announce nothing to screen-reader users.
+        el.innerHTML = '<span class="visually-hidden">Assistant is typing…</span><i></i><i></i><i></i>';
+        chat.appendChild(el);
+        scrollChatToLatest();
+        return () => el.remove();
       }
 
       function renderContract(c) {
@@ -112,6 +134,7 @@
         messages.push({ role: "user", text });
         input.value = "";
         submit.disabled = true;
+        const hideTyping = showTyping();
 
         try {
           const res = await fetch("/contracts/chat", {
@@ -120,6 +143,7 @@
             body: JSON.stringify({ messages }),
           });
           const body = await res.json();
+          hideTyping();
           if (!res.ok) {
             addMessage("err", body.error || res.statusText);
             return;
@@ -138,6 +162,7 @@
             messages.push({ role: "assistant", text: body.reply });
           }
         } catch (err) {
+          hideTyping();
           addMessage("err", `Network error: ${err.message}`);
         } finally {
           submit.disabled = finished;

@@ -29,7 +29,12 @@
         PDF, PNG, JPG, WebP, and DXF files get one combined AI takeoff summary across the whole batch.
       </p>
     </div>
-    <div class="stats" id="dashStats" aria-label="Workspace overview"></div>
+    <div class="stats" id="dashStats" aria-label="Workspace overview" aria-busy="true">
+      <div class="skeleton skeleton-stat"></div>
+      <div class="skeleton skeleton-stat"></div>
+      <div class="skeleton skeleton-stat"></div>
+      <div class="skeleton skeleton-stat"></div>
+    </div>
     <form id="form">
       <label class="dropzone" id="dropzone" for="files">
         <svg class="dz-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -47,18 +52,24 @@
           required
         />
       </label>
-      <div class="progress-track" id="progressTrack" style="display:none"><div class="progress-fill" id="progressFill"></div></div>
+      <div class="progress-track" id="progressTrack"><div class="progress-fill" id="progressFill"></div></div>
       <button type="submit" id="submit">Upload</button>
     </form>
-    <div id="result"></div>
+    <div id="result" aria-live="polite"></div>
 
-    <div class="telemetry" id="telemetry">
+    <div class="telemetry" id="telemetry" data-reveal>
       <h3>Evolution runs</h3>
-      <div id="telemetryBody"><span class="empty">Loading…</span></div>
+      <div id="telemetryBody" aria-busy="true">
+        <div class="skeleton skeleton-row"></div>
+        <div class="skeleton skeleton-row short"></div>
+      </div>
     </div>
 
-    <h2>Past uploads</h2>
-    <div id="history"></div>
+    <h2 data-reveal>Past uploads</h2>
+    <div id="history" aria-busy="true">
+      <div class="skeleton skeleton-card"></div>
+      <div class="skeleton skeleton-card"></div>
+    </div>
 
     <script>
       // Hero title: reveal "Takeoff-Demon" one letter at a time, then bring
@@ -253,11 +264,13 @@
       }
 
       async function loadHistory() {
+        let rendered = false;
         try {
           const res = await fetch("/files");
           if (!res.ok) return;
           const body = await res.json();
           history.innerHTML = "";
+          rendered = true;
           if (body.batches.length === 0) {
             const empty = document.createElement("div");
             empty.className = "empty-state";
@@ -270,6 +283,19 @@
           }
         } catch {
           // History is best-effort; ignore failures here.
+        } finally {
+          // Skeletons must never shimmer forever after a failed FIRST load —
+          // but a failed refresh must keep the stale-but-real list rather
+          // than destroying it.
+          const firstLoad = history.hasAttribute("aria-busy");
+          history.removeAttribute("aria-busy");
+          if (!rendered && firstLoad) {
+            history.innerHTML = "";
+            const unavailable = document.createElement("div");
+            unavailable.className = "empty-state";
+            unavailable.textContent = "Upload history unavailable right now.";
+            history.appendChild(unavailable);
+          }
         }
       }
 
@@ -292,6 +318,7 @@
       async function loadDashboard() {
         const stats = document.getElementById("dashStats");
         const telemetryBody = document.getElementById("telemetryBody");
+        let statsRendered = false;
         let telemetryRendered = false;
         try {
           const [reportRes, expRes] = await Promise.all([
@@ -301,6 +328,7 @@
           if (reportRes.ok) {
             const report = await reportRes.json();
             stats.innerHTML = "";
+            statsRendered = true;
             stats.appendChild(statEl(report.totals.takeoffs, "takeoffs"));
             stats.appendChild(statEl(report.totals.corrections, "corrections"));
             // rates.* are already 0-100 percentages (see reports.html).
@@ -309,6 +337,13 @@
           if (expRes.ok) {
             const body = await expRes.json();
             const experiments = body.experiments || [];
+            // The report fetch may have failed: clear the skeletons here too,
+            // or this successfully fetched stat sits beside them and then
+            // gets wiped by the finally cleanup.
+            if (!statsRendered) {
+              stats.innerHTML = "";
+              statsRendered = true;
+            }
             stats.appendChild(statEl(experiments.length, "evolution runs"));
             telemetryBody.innerHTML = "";
             telemetryRendered = true;
@@ -336,7 +371,11 @@
         } catch {
           // Dashboard is best-effort chrome; the upload flow never depends on it.
         } finally {
-          // Never leave "Loading…" standing after a failed or partial fetch.
+          stats.removeAttribute("aria-busy");
+          telemetryBody.removeAttribute("aria-busy");
+          // Never leave "Loading…" or a shimmering skeleton standing after a
+          // failed or partial fetch.
+          if (!statsRendered) stats.innerHTML = "";
           if (!telemetryRendered) {
             telemetryBody.innerHTML = "";
             const unavailable = document.createElement("span");
@@ -356,28 +395,30 @@
         for (const f of input.files) data.append("files", f);
 
         submit.disabled = true;
-        progressTrack.style.display = "";
+        progressTrack.classList.add("active");
         progressFill.style.width = "0%";
         result.className = "";
         result.innerHTML = '<span class="spinner"></span>Uploading and analyzing...';
         try {
           const { ok, body } = await uploadWithProgress(data);
           if (!ok) {
-            result.className = "err";
+            result.className = "err shake-err";
             result.textContent = `Error: ${body.error || "Upload failed"}`;
           } else {
             result.innerHTML = "";
-            result.appendChild(renderBatch(body));
+            const card = renderBatch(body);
+            card.classList.add("flash-ok");
+            result.appendChild(card);
             input.value = "";
             describeSelection();
             loadHistory();
           }
         } catch (err) {
-          result.className = "err";
+          result.className = "err shake-err";
           result.textContent = `Network error: ${err.message}`;
         } finally {
           submit.disabled = false;
-          progressTrack.style.display = "none";
+          progressTrack.classList.remove("active");
         }
       });
 
